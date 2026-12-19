@@ -167,7 +167,7 @@ export function SettingsModal({
     setLinkStatus(null);
     setLinking(true);
     try {
-      if (userEmail && isAnonymous) {
+      if (userEmail) {
         await onSetPassword(linkPassword);
         setLinkStatus({
           kind: 'success',
@@ -511,15 +511,88 @@ export function SettingsModal({
                         </Text>
                       </View>
                     </View>
-                    <Pressable
-                      onPress={handleSignOutPress}
-                      style={[styles.shareSecondaryBtn, { backgroundColor: palette.surfaceMuted }]}
-                    >
-                      <Ionicons name="log-out-outline" size={17} color={palette.text} />
-                      <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
-                        Sign Out
-                      </Text>
-                    </Pressable>
+
+                    {!showLinkForm ? (
+                      <View style={styles.inviteActions}>
+                        <Pressable
+                          onPress={() => {
+                            setShowLinkForm(true);
+                            setLinkStatus(null);
+                            hapticSelection();
+                          }}
+                          style={[
+                            styles.shareSecondaryBtn,
+                            { backgroundColor: palette.surfaceMuted },
+                          ]}
+                        >
+                          <Ionicons name="key-outline" size={17} color={palette.text} />
+                          <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
+                            Set Password
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={handleSignOutPress}
+                          style={[
+                            styles.shareSecondaryBtn,
+                            { backgroundColor: palette.surfaceMuted },
+                          ]}
+                        >
+                          <Ionicons name="log-out-outline" size={17} color={palette.text} />
+                          <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
+                            Sign Out
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <View style={styles.linkForm}>
+                        <TextInput
+                          value={linkPassword}
+                          onChangeText={setLinkPassword}
+                          placeholder="New password (min 6 characters)"
+                          placeholderTextColor={palette.textTertiary}
+                          secureTextEntry
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={[
+                            styles.renameInput,
+                            {
+                              backgroundColor: palette.bg,
+                              borderColor: palette.border,
+                              color: palette.text,
+                            },
+                          ]}
+                        />
+                        <View style={styles.inviteActions}>
+                          <Pressable
+                            onPress={() => {
+                              setShowLinkForm(false);
+                              setLinkStatus(null);
+                              setLinkPassword('');
+                            }}
+                            style={[
+                              styles.shareSecondaryBtn,
+                              { backgroundColor: palette.surfaceMuted },
+                            ]}
+                          >
+                            <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
+                              Cancel
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={handleLinkSubmit}
+                            disabled={linking}
+                            style={[
+                              styles.sharePrimaryBtn,
+                              { backgroundColor: palette.accent, opacity: linking ? 0.65 : 1 },
+                            ]}
+                          >
+                            <Text style={styles.sharePrimaryText}>
+                              {linking ? 'Saving...' : 'Save'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
                   </>
                 ) : (
                   <>
