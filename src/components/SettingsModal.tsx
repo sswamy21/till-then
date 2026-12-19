@@ -16,6 +16,7 @@ import { hapticNotification, hapticSelection, NotificationType } from '../utils/
 import { shareOrCopy } from '../utils/share';
 import { BackendMode, CoupleSpace, SpaceMember } from '../types';
 import { SurfacePalette } from '../theme/palettes';
+import { LinkEmailResult } from '../services/countdownService';
 import {
   buildInviteDeepLink,
   buildInviteShareMessage,
@@ -28,10 +29,15 @@ interface Props {
   space: CoupleSpace;
   members: SpaceMember[];
   currentUserId: string;
+  userEmail: string | null;
+  isAnonymous: boolean;
   palette: SurfacePalette;
   onClose: () => void;
   onRenameSpace: (newName: string) => Promise<void>;
   onRegenerateCode: () => Promise<string>;
+  onLinkEmail: (email: string, password: string) => Promise<LinkEmailResult>;
+  onSetPassword: (password: string) => Promise<void>;
+  onSignOut: () => Promise<void>;
   onSimulatePartnerJoin?: () => Promise<void>;
   onLeaveSpace: () => Promise<void>;
 }
@@ -42,10 +48,15 @@ export function SettingsModal({
   space,
   members,
   currentUserId,
+  userEmail,
+  isAnonymous,
   palette,
   onClose,
   onRenameSpace,
   onRegenerateCode,
+  onLinkEmail,
+  onSetPassword,
+  onSignOut,
   onSimulatePartnerJoin,
   onLeaveSpace,
 }: Props) {
@@ -54,10 +65,20 @@ export function SettingsModal({
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const [rotating, setRotating] = useState(false);
 
+  const [showLinkForm, setShowLinkForm] = useState(false);
+  const [linkEmail, setLinkEmail] = useState('');
+  const [linkPassword, setLinkPassword] = useState('');
+  const [linking, setLinking] = useState(false);
+  const [linkStatus, setLinkStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   useEffect(() => {
     if (visible) {
       setSpaceName(space.name);
       setCopiedType(null);
+      setLinkStatus(null);
     }
   }, [visible, space.name]);
 
@@ -137,6 +158,58 @@ export function SettingsModal({
           onClose();
         } catch (e) {
           showAlert('Error', e instanceof Error ? e.message : 'Could not leave space.');
+        }
+      },
+    });
+  };
+
+  const handleLinkSubmit = async () => {
+    setLinkStatus(null);
+    setLinking(true);
+    try {
+      if (userEmail && isAnonymous) {
+        await onSetPassword(linkPassword);
+        setLinkStatus({
+          kind: 'success',
+          text: 'Password saved! You can now sign in from any phone or Home Screen app.',
+        });
+        setShowLinkForm(false);
+        setLinkPassword('');
+        hapticNotification(NotificationType.Success);
+        return;
+      }
+
+      const result = await onLinkEmail(linkEmail, linkPassword);
+      setLinkStatus({ kind: 'success', text: result.message });
+      if (result.status === 'linked') {
+        setShowLinkForm(false);
+        setLinkEmail('');
+        setLinkPassword('');
+      }
+      hapticNotification(NotificationType.Success);
+    } catch (e) {
+      setLinkStatus({
+        kind: 'error',
+        text: e instanceof Error ? e.message : 'Could not link email.',
+      });
+      hapticNotification(NotificationType.Error);
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  const handleSignOutPress = () => {
+    showConfirm({
+      title: 'Sign out?',
+      message: 'Your space and countdowns stay completely safe. You can sign back in anytime.',
+      confirmLabel: 'Sign Out',
+      destructive: false,
+      onConfirm: async () => {
+        try {
+          await onSignOut();
+          onClose();
+        } catch (e) {
+          showAlert('Error', e instanceof Error ? e.message : 'Could not sign out.');
         }
       },
     });
@@ -413,6 +486,173 @@ export function SettingsModal({
             </View>
           ) : null}
 
+          {/* Account & Cross-Device Recovery */}
+          {mode === 'supabase' ? (
+            <View style={styles.section}>
+              <Text style={[styles.label, { color: palette.textSecondary }]}>
+                ACCOUNT & RECOVERY
+              </Text>
+              <View
+                style={[
+                  styles.inviteCard,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                {userEmail && !isAnonymous ? (
+                  <>
+                    <View style={styles.accountRow}>
+                      <Ionicons name="shield-checkmark" size={20} color={palette.success} />
+                      <View style={styles.statusTextCol}>
+                        <Text style={[styles.memberName, { color: palette.text }]}>
+                          Protected Account
+                        </Text>
+                        <Text style={[styles.memberMeta, { color: palette.textSecondary }]}>
+                          {userEmail}
+                        </Text>
+                      </View>
+                    </View>
+                    <Pressable
+                      onPress={handleSignOutPress}
+                      style={[styles.shareSecondaryBtn, { backgroundColor: palette.surfaceMuted }]}
+                    >
+                      <Ionicons name="log-out-outline" size={17} color={palette.text} />
+                      <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
+                        Sign Out
+                      </Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Text style={[styles.inviteHint, { color: palette.textSecondary }]}>
+                      {userEmail
+                        ? `Email ${userEmail} is waiting for verification or a password. Set a password below once you confirm it.`
+                        : 'Link an email & password so you keep your exact space across Safari, the Home Screen app, and future phones.'}
+                    </Text>
+
+                    {!showLinkForm ? (
+                      <Pressable
+                        onPress={() => {
+                          setShowLinkForm(true);
+                          setLinkStatus(null);
+                          hapticSelection();
+                        }}
+                        style={[styles.sharePrimaryBtn, { backgroundColor: palette.accent }]}
+                      >
+                        <Ionicons name="mail-outline" size={17} color="#FFFFFF" />
+                        <Text style={styles.sharePrimaryText}>
+                          {userEmail ? 'Set Password' : 'Link Email & Password'}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <View style={styles.linkForm}>
+                        {!userEmail ? (
+                          <TextInput
+                            value={linkEmail}
+                            onChangeText={setLinkEmail}
+                            placeholder="you@example.com"
+                            placeholderTextColor={palette.textTertiary}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            keyboardType="email-address"
+                            style={[
+                              styles.renameInput,
+                              {
+                                backgroundColor: palette.bg,
+                                borderColor: palette.border,
+                                color: palette.text,
+                              },
+                            ]}
+                          />
+                        ) : null}
+                        <TextInput
+                          value={linkPassword}
+                          onChangeText={setLinkPassword}
+                          placeholder="Password (min 6 characters)"
+                          placeholderTextColor={palette.textTertiary}
+                          secureTextEntry
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={[
+                            styles.renameInput,
+                            {
+                              backgroundColor: palette.bg,
+                              borderColor: palette.border,
+                              color: palette.text,
+                            },
+                          ]}
+                        />
+                        <View style={styles.inviteActions}>
+                          <Pressable
+                            onPress={() => {
+                              setShowLinkForm(false);
+                              setLinkStatus(null);
+                            }}
+                            style={[
+                              styles.shareSecondaryBtn,
+                              { backgroundColor: palette.surfaceMuted },
+                            ]}
+                          >
+                            <Text style={[styles.shareSecondaryText, { color: palette.text }]}>
+                              Cancel
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={handleLinkSubmit}
+                            disabled={linking}
+                            style={[
+                              styles.sharePrimaryBtn,
+                              { backgroundColor: palette.accent, opacity: linking ? 0.65 : 1 },
+                            ]}
+                          >
+                            <Text style={styles.sharePrimaryText}>
+                              {linking ? 'Saving...' : 'Save'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                  </>
+                )}
+
+                {linkStatus ? (
+                  <View
+                    style={[
+                      styles.statusCard,
+                      {
+                        backgroundColor:
+                          linkStatus.kind === 'success'
+                            ? palette.successSoft
+                            : palette.dangerSoft,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        linkStatus.kind === 'success'
+                          ? 'checkmark-circle-outline'
+                          : 'alert-circle-outline'
+                      }
+                      size={16}
+                      color={linkStatus.kind === 'success' ? palette.success : palette.danger}
+                    />
+                    <Text
+                      style={[
+                        styles.statusSubtitle,
+                        {
+                          color:
+                            linkStatus.kind === 'success' ? palette.success : palette.danger,
+                          flex: 1,
+                        },
+                      ]}
+                    >
+                      {linkStatus.text}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
           {/* Leave Space */}
           <Pressable
             onPress={handleLeave}
@@ -655,5 +895,13 @@ const styles = StyleSheet.create({
   leaveText: {
     fontSize: 15.5,
     fontWeight: '700',
+  },
+  accountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  linkForm: {
+    gap: 10,
   },
 });

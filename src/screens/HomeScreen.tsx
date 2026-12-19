@@ -18,6 +18,7 @@ import {
   SpaceMember,
 } from '../types';
 import { SurfacePalette } from '../theme/palettes';
+import { LinkEmailResult } from '../services/countdownService';
 import { useNow } from '../hooks/useNow';
 import { getCountdownBreakdown, getEffectiveTargetDate } from '../utils/time';
 import { HeroCountdownCard } from '../components/HeroCountdownCard';
@@ -31,6 +32,8 @@ interface Props {
   space: CoupleSpace;
   members: SpaceMember[];
   currentUserId: string;
+  userEmail: string | null;
+  isAnonymous: boolean;
   countdowns: Countdown[];
   palette: SurfacePalette;
   onRefresh: () => Promise<void>;
@@ -39,6 +42,9 @@ interface Props {
   onDeleteCountdown: (countdown: Countdown) => Promise<void>;
   onRenameSpace: (name: string) => Promise<void>;
   onRegenerateCode: () => Promise<string>;
+  onLinkEmail: (email: string, password: string) => Promise<LinkEmailResult>;
+  onSetPassword: (password: string) => Promise<void>;
+  onSignOut: () => Promise<void>;
   onSimulatePartnerJoin?: () => Promise<void>;
   onLeaveSpace: () => Promise<void>;
 }
@@ -48,6 +54,8 @@ export function HomeScreen({
   space,
   members,
   currentUserId,
+  userEmail,
+  isAnonymous,
   countdowns,
   palette,
   onRefresh,
@@ -56,6 +64,9 @@ export function HomeScreen({
   onDeleteCountdown,
   onRenameSpace,
   onRegenerateCode,
+  onLinkEmail,
+  onSetPassword,
+  onSignOut,
   onSimulatePartnerJoin,
   onLeaveSpace,
 }: Props) {
@@ -388,10 +399,15 @@ export function HomeScreen({
         space={space}
         members={members}
         currentUserId={currentUserId}
+        userEmail={userEmail}
+        isAnonymous={isAnonymous}
         palette={palette}
         onClose={() => setSettingsVisible(false)}
         onRenameSpace={onRenameSpace}
         onRegenerateCode={onRegenerateCode}
+        onLinkEmail={onLinkEmail}
+        onSetPassword={onSetPassword}
+        onSignOut={onSignOut}
         onSimulatePartnerJoin={onSimulatePartnerJoin}
         onLeaveSpace={onLeaveSpace}
       />

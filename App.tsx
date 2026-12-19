@@ -1,13 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Linking from 'expo-linking';
-import {
-  AppSessionState,
-  Countdown,
-  CountdownInput,
-} from './src/types';
+import { AppSessionState, Countdown, CountdownInput } from './src/types';
 import { useTheme } from './src/hooks/useTheme';
 import { PairingScreen } from './src/screens/PairingScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -21,8 +17,13 @@ import {
   fetchSpaceBundle,
   joinCoupleSpace,
   leaveSpace,
+  linkEmailAccount,
   regenerateInviteCode,
   renameSpace,
+  sendPasswordResetEmail,
+  setAccountPassword,
+  signInWithEmail,
+  signOutAccount,
   simulatePartnerJoinInDemo,
   subscribeToSpace,
   updateCountdown,
@@ -31,26 +32,22 @@ import {
 function TillThenApp() {
   const palette = useTheme();
   const [loading, setLoading] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [session, setSession] = useState<AppSessionState | null>(null);
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
 
   const loadInitial = useCallback(async () => {
+    setLoading(true);
+    setBootError(null);
     try {
       const state = await bootstrapSession();
       setSession(state);
     } catch (e) {
-      showAlert(
-        'Could not load space',
-        e instanceof Error ? e.message : 'Please check your connection and try again.',
+      setBootError(
+        e instanceof Error
+          ? e.message
+          : 'Could not reach TillThen right now. Check your connection and retry.',
       );
-      setSession({
-        mode: 'demo',
-        userId: '',
-        displayName: '',
-        space: null,
-        members: [],
-        countdowns: [],
-      });
     } finally {
       setLoading(false);
     }
@@ -141,6 +138,52 @@ function TillThenApp() {
     setSession(next);
   }, []);
 
+  const handleSignInWithEmail = useCallback(async (email: string, password: string) => {
+    const next = await signInWithEmail(email, password);
+    setSession(next);
+  }, []);
+
+  const handleResetPassword = useCallback(async (email: string) => {
+    await sendPasswordResetEmail(email);
+  }, []);
+
+  const handleLinkEmail = useCallback(async (email: string, password: string) => {
+    const result = await linkEmailAccount(email, password);
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            userEmail: result.email,
+            isAnonymous: result.isAnonymous,
+          }
+        : prev,
+    );
+    return result;
+  }, []);
+
+  const handleSetPassword = useCallback(async (password: string) => {
+    await setAccountPassword(password);
+    setSession((prev) => (prev ? { ...prev, isAnonymous: false } : prev));
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutAccount();
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            userId: '',
+            userEmail: null,
+            isAnonymous: true,
+            displayName: '',
+            space: null,
+            members: [],
+            countdowns: [],
+          }
+        : prev,
+    );
+  }, []);
+
   const handleSaveCountdown = useCallback(
     async (input: CountdownInput, editingId?: string) => {
       if (!session?.space) return;
@@ -211,11 +254,29 @@ function TillThenApp() {
     );
   }, [session?.space]);
 
-  if (loading || !session) {
+  if (loading) {
     return (
       <View style={[styles.loader, { backgroundColor: palette.bg }]}>
         <StatusBar style={palette.isDark ? 'light' : 'dark'} />
         <ActivityIndicator size="large" color={palette.accent} />
+      </View>
+    );
+  }
+
+  if (bootError || !session) {
+    return (
+      <View style={[styles.loader, styles.errorWrap, { backgroundColor: palette.bg }]}>
+        <StatusBar style={palette.isDark ? 'light' : 'dark'} />
+        <Text style={[styles.errorTitle, { color: palette.text }]}>Connection issue</Text>
+        <Text style={[styles.errorSub, { color: palette.textSecondary }]}>
+          {bootError || 'Could not load your countdowns right now.'}
+        </Text>
+        <Pressable
+          onPress={() => void loadInitial()}
+          style={[styles.retryBtn, { backgroundColor: palette.accent }]}
+        >
+          <Text style={styles.retryText}>Try Again</Text>
+        </Pressable>
       </View>
     );
   }
@@ -229,6 +290,8 @@ function TillThenApp() {
           space={session.space}
           members={session.members}
           currentUserId={session.userId}
+          userEmail={session.userEmail}
+          isAnonymous={session.isAnonymous}
           countdowns={session.countdowns}
           palette={palette}
           onRefresh={refreshSpace}
@@ -237,6 +300,9 @@ function TillThenApp() {
           onDeleteCountdown={handleDeleteCountdown}
           onRenameSpace={handleRenameSpace}
           onRegenerateCode={handleRegenerateCode}
+          onLinkEmail={handleLinkEmail}
+          onSetPassword={handleSetPassword}
+          onSignOut={handleSignOut}
           onSimulatePartnerJoin={
             session.mode === 'demo' ? handleSimulatePartnerJoin : undefined
           }
@@ -250,6 +316,8 @@ function TillThenApp() {
           onClearInitialCode={() => setPendingInviteCode(null)}
           onCreateSpace={handleCreateSpace}
           onJoinSpace={handleJoinSpace}
+          onSignInWithEmail={handleSignInWithEmail}
+          onResetPassword={handleResetPassword}
         />
       )}
     </>
@@ -269,5 +337,29 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  errorWrap: {
+    paddingHorizontal: 32,
+    gap: 10,
+  },
+  errorTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  errorSub: {
+    fontSize: 14.5,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  retryBtn: {
+    marginTop: 8,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: 999,
+  },
+  retryText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
   },
 });

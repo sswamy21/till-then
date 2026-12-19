@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   AppSessionState,
@@ -28,12 +29,28 @@ function friendlyError(err: unknown): Error {
   return new Error('Something went wrong. Please try again.');
 }
 
-async function ensureSupabaseUser(): Promise<string> {
+function getWebRedirectUrl(): string | undefined {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return undefined;
+}
+
+async function ensureSupabaseUser(): Promise<{
+  userId: string;
+  userEmail: string | null;
+  isAnonymous: boolean;
+}> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
   if (sessionErr) throw friendlyError(sessionErr);
-  if (sessionData.session?.user) {
-    return sessionData.session.user.id;
+  const existing = sessionData.session?.user;
+  if (existing) {
+    return {
+      userId: existing.id,
+      userEmail: existing.email ?? null,
+      isAnonymous: Boolean(existing.is_anonymous),
+    };
   }
 
   const { data: authData, error: authErr } = await supabase.auth.signInAnonymously();
@@ -44,7 +61,11 @@ async function ensureSupabaseUser(): Promise<string> {
         : authErr?.message || 'Unable to start a session.',
     );
   }
-  return authData.user.id;
+  return {
+    userId: authData.user.id,
+    userEmail: authData.user.email ?? null,
+    isAnonymous: Boolean(authData.user.is_anonymous),
+  };
 }
 
 export async function bootstrapSession(): Promise<AppSessionState> {
@@ -53,6 +74,8 @@ export async function bootstrapSession(): Promise<AppSessionState> {
     return {
       mode: 'demo',
       userId: demo.userId,
+      userEmail: null,
+      isAnonymous: true,
       displayName: demo.displayName,
       space: demo.space,
       members: demo.members,
@@ -60,13 +83,18 @@ export async function bootstrapSession(): Promise<AppSessionState> {
     };
   }
 
-  const { data: sessionData } = await supabase.auth.getSession();
-  const userId = sessionData.session?.user?.id;
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr) throw friendlyError(sessionErr);
 
-  if (!userId) {
+  const user = sessionData.session?.user;
+  const userId = user?.id;
+
+  if (!userId || !user) {
     return {
       mode: 'supabase',
       userId: '',
+      userEmail: null,
+      isAnonymous: true,
       displayName: '',
       space: null,
       members: [],
@@ -82,10 +110,15 @@ export async function bootstrapSession(): Promise<AppSessionState> {
     .limit(1)
     .maybeSingle();
 
-  if (memberErr || !membership) {
+  // Throw transient errors instead of silently sending a signed-in user to the welcome screen
+  if (memberErr) throw friendlyError(memberErr);
+
+  if (!membership) {
     return {
       mode: 'supabase',
       userId,
+      userEmail: user.email ?? null,
+      isAnonymous: Boolean(user.is_anonymous),
       displayName: '',
       space: null,
       members: [],
@@ -97,11 +130,130 @@ export async function bootstrapSession(): Promise<AppSessionState> {
   return {
     mode: 'supabase',
     userId,
+    userEmail: user.email ?? null,
+    isAnonymous: Boolean(user.is_anonymous),
     displayName: membership.display_name,
     space: bundle.space,
     members: bundle.members,
     countdowns: bundle.countdowns,
   };
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string,
+): Promise<AppSessionState> {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Email sign-in requires Live Cloud Sync (Supabase).');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid email address.');
+  }
+  if (!password) {
+    throw new Error('Enter your password.');
+  }
+
+  const { error } = await supabase.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  });
+  if (error) throw friendlyError(error);
+
+  return bootstrapSession();
+}
+
+export interface LinkEmailResult {
+  status: 'linked' | 'confirmation_sent';
+  email: string;
+  isAnonymous: boolean;
+  message: string;
+}
+
+/**
+ * Upgrades the current anonymous account IN PLACE via updateUser(),
+ * preserving the exact same user_id so all spaces and countdowns stay linked.
+ */
+export async function linkEmailAccount(
+  email: string,
+  password: string,
+): Promise<LinkEmailResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Email linking requires Live Cloud Sync (Supabase).');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid email address.');
+  }
+  if (password.length < 6) {
+    throw new Error('Choose a password with at least 6 characters.');
+  }
+
+  const redirectTo = getWebRedirectUrl();
+  const { data: emailData, error: emailErr } = await supabase.auth.updateUser(
+    { email: cleanEmail },
+    redirectTo ? { emailRedirectTo: redirectTo } : undefined,
+  );
+  if (emailErr) throw friendlyError(emailErr);
+
+  const updatedUser = emailData.user;
+  const pendingConfirmation = Boolean(updatedUser?.new_email) || !updatedUser?.email_confirmed_at;
+
+  if (pendingConfirmation) {
+    return {
+      status: 'confirmation_sent',
+      email: cleanEmail,
+      isAnonymous: Boolean(updatedUser?.is_anonymous),
+      message:
+        'Check your inbox to verify your email. Once verified, open Our Space again to set your password.',
+    };
+  }
+
+  const { data: pwdData, error: pwdErr } = await supabase.auth.updateUser({
+    password,
+  });
+  if (pwdErr) throw friendlyError(pwdErr);
+
+  return {
+    status: 'linked',
+    email: pwdData.user?.email ?? cleanEmail,
+    isAnonymous: false,
+    message: 'Account linked! You can now sign in from any phone or Home Screen app.',
+  };
+}
+
+export async function setAccountPassword(password: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Password setup requires Live Cloud Sync (Supabase).');
+  }
+  if (password.length < 6) {
+    throw new Error('Choose a password with at least 6 characters.');
+  }
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) throw friendlyError(error);
+}
+
+export async function sendPasswordResetEmail(email: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Password reset requires Live Cloud Sync (Supabase).');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter your email address first.');
+  }
+  const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo: getWebRedirectUrl(),
+  });
+  if (error) throw friendlyError(error);
+}
+
+export async function signOutAccount(): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) {
+    return;
+  }
+  const { error } = await supabase.auth.signOut();
+  if (error) throw friendlyError(error);
 }
 
 export async function fetchSpaceBundle(spaceId: string): Promise<{
@@ -152,10 +304,10 @@ export async function createCoupleSpace(
 
   if (!isSupabaseConfigured || !supabase) {
     const next = await demoCreateSpace(cleanName, spaceName);
-    return { mode: 'demo', ...next };
+    return { mode: 'demo', userEmail: null, isAnonymous: true, ...next };
   }
 
-  const userId = await ensureSupabaseUser();
+  const authUser = await ensureSupabaseUser();
   const { data: space, error } = await supabase.rpc('create_couple_space', {
     p_display_name: cleanName,
     p_space_name: spaceName?.trim() || null,
@@ -167,7 +319,9 @@ export async function createCoupleSpace(
 
   return {
     mode: 'supabase',
-    userId,
+    userId: authUser.userId,
+    userEmail: authUser.userEmail,
+    isAnonymous: authUser.isAnonymous,
     displayName: cleanName,
     space: bundle.space ?? createdSpace,
     members: bundle.members,
@@ -187,10 +341,10 @@ export async function joinCoupleSpace(
 
   if (!isSupabaseConfigured || !supabase) {
     const next = await demoJoinSpace(cleanCode, cleanName);
-    return { mode: 'demo', ...next };
+    return { mode: 'demo', userEmail: null, isAnonymous: true, ...next };
   }
 
-  const userId = await ensureSupabaseUser();
+  const authUser = await ensureSupabaseUser();
   const { data: space, error } = await supabase.rpc('join_space_by_code', {
     p_invite_code: cleanCode,
     p_display_name: cleanName,
@@ -202,7 +356,9 @@ export async function joinCoupleSpace(
 
   return {
     mode: 'supabase',
-    userId,
+    userId: authUser.userId,
+    userEmail: authUser.userEmail,
+    isAnonymous: authUser.isAnonymous,
     displayName: cleanName,
     space: bundle.space ?? joinedSpace,
     members: bundle.members,

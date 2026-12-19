@@ -55,6 +55,8 @@ export type BackendMode = 'supabase' | 'demo';
 export interface AppSessionState {
   mode: BackendMode;
   userId: string;
+  userEmail: string | null;
+  isAnonymous: boolean;
   displayName: string;
   space: CoupleSpace | null;
   members: SpaceMember[];
